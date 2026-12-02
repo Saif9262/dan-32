@@ -17,15 +17,17 @@ import {
 } from './characters.ts';
 import {
   type FirstPersonBodyRig,
-  createFirstPerson2DArmRig,
-  createFirstPerson2DBodyRig,
-  createFirstPerson2DCardHandsRig,
   createSeated2DCharacter,
   createServant2DCharacter,
-  updateFirstPerson2DBodyRig,
   updateSeated2DCharacter,
   updateServant2DCharacter,
 } from './characters2d.ts';
+import {
+  type FirstPersonUnifiedHandsRig,
+  createFirstPersonRealisticBodyRig,
+  createFirstPersonRealisticHandsRig,
+  updateFirstPersonRealisticBodyRig,
+} from './firstPersonHands3d.ts';
 import { buildBangladeshiRoom, type RoomBuildResult } from './environments.ts';
 import { createRoomLifeController, type RoomLifeController } from './roomLife3d.ts';
 import { createTeaSnack3DController, type TeaSnack3DController } from './teaSnacks3d.ts';
@@ -95,6 +97,7 @@ export class BaithakScene {
   private characters: Partial<Record<SeatIndex, SeatedCharacterRig>> = {};
   private fpArmRig: FirstPersonArmRig | null = null;
   private fpCardHandsRig: FirstPersonCardHandsRig | null = null;
+  private fpUnifiedHandsRig: FirstPersonUnifiedHandsRig | null = null;
   private fpBodyRig: FirstPersonBodyRig | null = null;
   private servant: ServantRig;
   private callbacks: SceneInteractionCallbacks;
@@ -645,28 +648,31 @@ export class BaithakScene {
       if (this.fpArmRig) {
         this.scene.remove(this.fpArmRig.root);
         this.fpArmRig.dispose();
+        this.fpArmRig = null;
       }
-      this.fpArmRig = createFirstPerson2DArmRig(myPlayer.character);
-      this.scene.add(this.fpArmRig.root);
-
       if (this.fpCardHandsRig) {
         this.scene.remove(this.fpCardHandsRig.root);
         this.fpCardHandsRig.dispose();
+        this.fpCardHandsRig = null;
       }
-      this.fpCardHandsRig = createFirstPerson2DCardHandsRig(myPlayer.character);
-      this.scene.add(this.fpCardHandsRig.root);
+      if (this.fpUnifiedHandsRig) {
+        this.scene.remove(this.fpUnifiedHandsRig.root);
+        this.fpUnifiedHandsRig.dispose();
+      }
+      this.fpUnifiedHandsRig = createFirstPersonRealisticHandsRig(myPlayer.character);
+      this.scene.add(this.fpUnifiedHandsRig.root);
 
       if (this.fpBodyRig) {
         this.scene.remove(this.fpBodyRig.root);
         this.fpBodyRig.dispose();
       }
-      this.fpBodyRig = createFirstPerson2DBodyRig(myPlayer.character);
+      this.fpBodyRig = createFirstPersonRealisticBodyRig(myPlayer.character);
       this.scene.add(this.fpBodyRig.root);
 
       this.teaSnacks3D.setFirstPersonAppearance(myPlayer.character.skinTone, myPlayer.character.clothingColor);
     }
 
-    this.cards3D.setCharacterRigs(this.characters, this.fpArmRig, this.fpCardHandsRig);
+    this.cards3D.setCharacterRigs(this.characters, null, null, this.fpUnifiedHandsRig);
   }
 
   public syncSnapshot(snapshot: GameStateSnapshot, selectedCard: number | null): void {
@@ -867,6 +873,7 @@ export class BaithakScene {
 
       this.cameraRig.update(delta);
       this.cards3D.setFpConsumeBusy(this.teaSnacks3D.isHoldingItem());
+      this.cards3D.setFpConsumeState(this.teaSnacks3D.getConsumeState());
       this.cards3D.update(delta, this.snapshot, this.settings.animations);
 
       const visualTurnSeat = toVisualSeat(this.snapshot.turnSeat, this.snapshot.mySeat);
@@ -891,7 +898,7 @@ export class BaithakScene {
 
       if (this.fpBodyRig) {
         const myP = this.snapshot.players.find((pl) => pl.seat === this.snapshot.mySeat);
-        updateFirstPerson2DBodyRig(
+        updateFirstPersonRealisticBodyRig(
           this.fpBodyRig,
           elapsed,
           delta,
@@ -1257,6 +1264,7 @@ export class BaithakScene {
     });
     this.fpArmRig?.dispose();
     this.fpCardHandsRig?.dispose();
+    this.fpUnifiedHandsRig?.dispose();
     this.fpBodyRig?.dispose();
     this.servant.dispose();
     this.roomLife.dispose();

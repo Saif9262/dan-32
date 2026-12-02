@@ -10,6 +10,11 @@ import type {
   FirstPersonCardHandsRig,
   SeatedCharacterRig,
 } from './characters.ts';
+import type {
+  FirstPersonCardPlayPose,
+  FirstPersonConsumeState,
+  FirstPersonUnifiedHandsRig,
+} from './firstPersonHands3d.ts';
 import type { ProceduralTextureBank } from './textures.ts';
 
 interface AnimatedCard {
@@ -98,14 +103,25 @@ export class Cards3DManager {
   private selectedHandCard: number | null = null;
   private hoveredCardMesh: THREE.Mesh | null = null;
   private phaseTime = 0;
+  private totalTime = 0;
   private lastPhaseKey = '';
 
   // Linked character rigs for physical hand-to-card sync
   private characters: Partial<Record<SeatIndex, SeatedCharacterRig>> = {};
   private fpArmRig: FirstPersonArmRig | null = null;
   private fpCardHandsRig: FirstPersonCardHandsRig | null = null;
+  private unifiedHandsRig: FirstPersonUnifiedHandsRig | null = null;
   private fpBusyUntil = 0;
   private fpConsumeBusy = false;
+  private fpConsumeState: FirstPersonConsumeState | null = null;
+  private currentHandCardSizeScale = 0.54;
+  private readonly fpPlayPose: FirstPersonCardPlayPose = {
+    active: false,
+    stage: 'pickup',
+    progress: 0,
+    cardPos: new THREE.Vector3(),
+    cardRot: new THREE.Euler(),
+  };
   private draggedCard: { cardNumber: number; progress: number; offsetX: number } | null = null;
 
   // Physical card flight state
@@ -150,14 +166,20 @@ export class Cards3DManager {
     characters: Partial<Record<SeatIndex, SeatedCharacterRig>>,
     fpArmRig: FirstPersonArmRig | null,
     fpCardHandsRig: FirstPersonCardHandsRig | null = null,
+    unifiedHandsRig: FirstPersonUnifiedHandsRig | null = null,
   ): void {
     this.characters = characters;
     this.fpArmRig = fpArmRig;
     this.fpCardHandsRig = fpCardHandsRig;
+    this.unifiedHandsRig = unifiedHandsRig;
   }
 
   public setFpConsumeBusy(busy: boolean): void {
     this.fpConsumeBusy = busy;
+  }
+
+  public setFpConsumeState(state: FirstPersonConsumeState | null): void {
+    this.fpConsumeState = state;
   }
 
   public setTheme(themeId: CardThemeId): void {
@@ -601,7 +623,7 @@ export class Cards3DManager {
               loopOnce: true,
               returnTo: 'card_placement',
             });
-          } else if (entry.seat === snapshot.mySeat && this.fpArmRig) {
+          } else if (entry.seat === snapshot.mySeat && this.fpArmRig && !this.unifiedHandsRig) {
             this.fpBusyUntil = this.phaseTime + 0.85;
             this.fpArmRig.root.visible = true;
             this.fpArmRig.cupMesh.visible = false;
@@ -703,6 +725,7 @@ export class Cards3DManager {
     // Overlapping left-to-right so each card's top-left corner number remains clearly visible
     const hand = snapshot.myHand;
     const sizeScale = cardSize === 'compact' ? 0.48 : cardSize === 'large' ? 0.62 : 0.54;
+    this.currentHandCardSizeScale = sizeScale;
     const count = hand.length;
     const fanPitch = 0.96; // Steeply angled toward elevated camera (0, 1.66, 1.46)
     const sinP = Math.sin(fanPitch);
@@ -749,7 +772,11 @@ export class Cards3DManager {
 
   public update(delta: number, snapshot: GameStateSnapshot, animLevel: AnimationLevel): void {
     this.phaseTime += delta;
+    this.totalTime += delta;
     const animMult = animLevel === 'off' ? 0 : animLevel === 'reduced' ? 0.45 : 1.0;
+
+    // Reset local first-person card play pose before inspecting flights & drag
+    this.fpPlayPose.active = false;
 
     // 1. Update Physical Card Play Flights (Reach -> Grip -> Lift -> Move to Felt -> Release)
     const completedFlights: CardPlayFlight[] = [];
@@ -769,16 +796,23 @@ export class Cards3DManager {
         f.mesh.position.copy(f.startPos);
         f.mesh.position.y += lift * 0.045;
         f.mesh.scale.setScalar(THREE.MathUtils.lerp(0.65, 0.9, lift));
-        if (isMe && this.fpArmRig) {
-          this.fpArmRig.setFingerGrip(0.25 + lift * 0.65);
-          this.fpArmRig.root.position.set(
-            THREE.MathUtils.lerp(f.startPos.x + 0.14, f.startPos.x + 0.05, lift),
-            THREE.MathUtils.lerp(f.startPos.y + 0.12, f.startPos.y + 0.21, lift),
-            THREE.MathUtils.lerp(f.startPos.z + 0.56, f.startPos.z + 0.45, lift),
-          );
-          this.fpArmRig.upperArmBone.rotation.set(0.88, 0.08, -0.08);
-          this.fpArmRig.forearmBone.rotation.set(0.52, 0, 0);
-          this.fpArmRig.handBone.rotation.set(0.12, 0, 0);
+        if (isMe) {
+          this.fpPlayPose.active = true;
+          this.fpPlayPose.stage = 'pickup';
+          this.fpPlayPose.progress = lift;
+          this.fpPlayPose.cardPos.copy(f.mesh.position);
+          this.fpPlayPose.cardRot.copy(f.mesh.rotation);
+          if (this.fpArmRig && !this.unifiedHandsRig) {
+            this.fpArmRig.setFingerGrip(0.25 + lift * 0.65);
+            this.fpArmRig.root.position.set(
+              THREE.MathUtils.lerp(f.startPos.x + 0.14, f.startPos.x + 0.05, lift),
+              THREE.MathUtils.lerp(f.startPos.y + 0.12, f.startPos.y + 0.21, lift),
+              THREE.MathUtils.lerp(f.startPos.z + 0.56, f.startPos.z + 0.45, lift),
+            );
+            this.fpArmRig.upperArmBone.rotation.set(0.88, 0.08, -0.08);
+            this.fpArmRig.forearmBone.rotation.set(0.52, 0, 0);
+            this.fpArmRig.handBone.rotation.set(0.12, 0, 0);
+          }
         }
       } else if (f.elapsed < f.pickupDur + f.placeDur) {
         // Stage 2: Smooth curved transport from hand to exact center felt target
@@ -812,16 +846,23 @@ export class Cards3DManager {
         f.mesh.quaternion.copy(_tmpQuatA);
         f.mesh.scale.setScalar(THREE.MathUtils.lerp(0.82, 0.92, ease));
 
-        if (isMe && this.fpArmRig) {
-          this.fpArmRig.setFingerGrip(0.9);
-          this.fpArmRig.root.position.set(
-            f.mesh.position.x + 0.05,
-            f.mesh.position.y + 0.21,
-            f.mesh.position.z + 0.45,
-          );
-          this.fpArmRig.upperArmBone.rotation.set(0.88 + ease * 0.1, 0.08, -0.08);
-          this.fpArmRig.forearmBone.rotation.set(0.52 - ease * 0.08, 0, 0);
-          this.fpArmRig.handBone.rotation.set(0.12, 0, 0);
+        if (isMe) {
+          this.fpPlayPose.active = true;
+          this.fpPlayPose.stage = 'place';
+          this.fpPlayPose.progress = ease;
+          this.fpPlayPose.cardPos.copy(f.mesh.position);
+          this.fpPlayPose.cardRot.copy(f.mesh.rotation);
+          if (this.fpArmRig && !this.unifiedHandsRig) {
+            this.fpArmRig.setFingerGrip(0.9);
+            this.fpArmRig.root.position.set(
+              f.mesh.position.x + 0.05,
+              f.mesh.position.y + 0.21,
+              f.mesh.position.z + 0.45,
+            );
+            this.fpArmRig.upperArmBone.rotation.set(0.88 + ease * 0.1, 0.08, -0.08);
+            this.fpArmRig.forearmBone.rotation.set(0.52 - ease * 0.08, 0, 0);
+            this.fpArmRig.handBone.rotation.set(0.12, 0, 0);
+          }
         }
       } else if (f.elapsed < totalDur) {
         // Stage 3: Fingers release cleanly as card settles flat on table felt
@@ -829,16 +870,23 @@ export class Cards3DManager {
         f.mesh.position.copy(f.endPos);
         f.mesh.rotation.copy(f.endRot);
         f.mesh.scale.setScalar(0.92);
-        if (isMe && this.fpArmRig) {
-          this.fpArmRig.setFingerGrip(0.9 * (1 - p));
-          this.fpArmRig.root.position.set(
-            THREE.MathUtils.lerp(f.endPos.x + 0.05, 0.28, p),
-            THREE.MathUtils.lerp(f.endPos.y + 0.21, 0.72, p),
-            THREE.MathUtils.lerp(f.endPos.z + 0.45, 1.15, p),
-          );
-          this.fpArmRig.upperArmBone.rotation.set(0.98 - p * 0.25, 0.08, -0.08);
-          this.fpArmRig.forearmBone.rotation.set(0.44 + p * 0.15, 0, 0);
-          this.fpArmRig.handBone.rotation.set(0.12, 0, 0);
+        if (isMe) {
+          this.fpPlayPose.active = true;
+          this.fpPlayPose.stage = 'release';
+          this.fpPlayPose.progress = p;
+          this.fpPlayPose.cardPos.copy(f.endPos);
+          this.fpPlayPose.cardRot.copy(f.endRot);
+          if (this.fpArmRig && !this.unifiedHandsRig) {
+            this.fpArmRig.setFingerGrip(0.9 * (1 - p));
+            this.fpArmRig.root.position.set(
+              THREE.MathUtils.lerp(f.endPos.x + 0.05, 0.28, p),
+              THREE.MathUtils.lerp(f.endPos.y + 0.21, 0.72, p),
+              THREE.MathUtils.lerp(f.endPos.z + 0.45, 1.15, p),
+            );
+            this.fpArmRig.upperArmBone.rotation.set(0.98 - p * 0.25, 0.08, -0.08);
+            this.fpArmRig.forearmBone.rotation.set(0.44 + p * 0.15, 0, 0);
+            this.fpArmRig.handBone.rotation.set(0.12, 0, 0);
+          }
         }
       } else {
         // Flight done -> convert to static trick_card
@@ -1117,6 +1165,14 @@ export class Cards3DManager {
           c.mesh.quaternion.slerp(_tmpQuatA, Math.min(1, delta * 20));
           const s = THREE.MathUtils.lerp(c.targetScale * 1.12, 0.88, p);
           c.mesh.scale.setScalar(THREE.MathUtils.damp(c.mesh.scale.x, s, 20, delta));
+
+          if (!this.fpPlayPose.active) {
+            this.fpPlayPose.active = true;
+            this.fpPlayPose.stage = 'drag';
+            this.fpPlayPose.progress = p;
+            this.fpPlayPose.cardPos.copy(c.mesh.position);
+            this.fpPlayPose.cardRot.copy(c.mesh.rotation);
+          }
         } else {
           const isSelected = this.selectedHandCard === c.cardNumber;
           const isHovered = this.hoveredCardMesh === c.mesh;
@@ -1149,44 +1205,67 @@ export class Cards3DManager {
       }
     }
 
-    // Hide fpArm if idle and past busy window
-    if (
-      this.fpArmRig &&
-      this.phaseTime > this.fpBusyUntil &&
-      this.activeFlights.every((f) => f.seat !== snapshot.mySeat)
-    ) {
-      if (!this.fpArmRig.cupMesh.visible && !this.fpArmRig.snackMesh.visible) {
-        this.fpArmRig.root.visible = false;
+    // Drive unified realistic 3D two-arm/hand rig across EVERY Seat 0 activity
+    if (this.unifiedHandsRig) {
+      this.unifiedHandsRig.updateUnifiedPose({
+        handCount: snapshot.myHand.length,
+        handCardSizeScale: this.currentHandCardSizeScale,
+        elapsed: this.totalTime,
+        delta,
+        animMult,
+        phase: snapshot.phase,
+        isMyDealer: snapshot.dealerSeat === snapshot.mySeat,
+        isMyTurn: snapshot.turnSeat === snapshot.mySeat,
+        dealerSeat: snapshot.dealerSeat,
+        mySeat: snapshot.mySeat,
+        phaseTime: this.phaseTime,
+        localShuffleActive: this.localShuffleActive,
+        localShuffleTime: this.localShuffleTime,
+        cutSwapActive: this.cutSwapActive,
+        cutSwapTime: this.cutSwapTime,
+        cutStage: this.cutStage,
+        cutDragOffset: this.cutDragOffset,
+        playPose: this.fpPlayPose.active ? this.fpPlayPose : null,
+        consumeState: this.fpConsumeState,
+      });
+    } else {
+      // Legacy fallback if unifiedHandsRig is absent
+      if (
+        this.fpArmRig &&
+        this.phaseTime > this.fpBusyUntil &&
+        this.activeFlights.every((f) => f.seat !== snapshot.mySeat)
+      ) {
+        if (!this.fpArmRig.cupMesh.visible && !this.fpArmRig.snackMesh.visible) {
+          this.fpArmRig.root.visible = false;
+        }
       }
-    }
 
-    // Keep local player's connected arms & two-handed card grip updated continuously;
-    // when shuffling on table, switch to two-handed table shuffle pose
-    if (this.fpCardHandsRig) {
-      const rightArmBusy = Boolean(this.fpArmRig?.root.visible) || this.fpConsumeBusy;
-      const poseMode = this.localShuffleActive ? 'shuffle_table' : 'cards';
-      if (this.fpCardHandsRig.updatePose) {
-        this.fpCardHandsRig.updatePose(
-          snapshot.myHand.length,
-          rightArmBusy,
-          this.phaseTime,
-          delta,
-          animMult,
-          poseMode,
-          this.localShuffleTime,
-        );
-      } else {
-        const hasHand = snapshot.myHand.length > 0;
-        this.fpCardHandsRig.root.visible = hasHand || this.localShuffleActive;
-        if (hasHand) {
-          this.fpCardHandsRig.leftGroup.visible = true;
-          this.fpCardHandsRig.rightGroup.visible = !rightArmBusy;
-          this.fpCardHandsRig.leftGroup.position.x = THREE.MathUtils.damp(
-            this.fpCardHandsRig.leftGroup.position.x,
-            this.fpConsumeBusy ? -0.062 : -0.104,
-            12,
+      if (this.fpCardHandsRig) {
+        const rightArmBusy = Boolean(this.fpArmRig?.root.visible) || this.fpConsumeBusy;
+        const poseMode = this.localShuffleActive ? 'shuffle_table' : 'cards';
+        if (this.fpCardHandsRig.updatePose) {
+          this.fpCardHandsRig.updatePose(
+            snapshot.myHand.length,
+            rightArmBusy,
+            this.phaseTime,
             delta,
+            animMult,
+            poseMode,
+            this.localShuffleTime,
           );
+        } else {
+          const hasHand = snapshot.myHand.length > 0;
+          this.fpCardHandsRig.root.visible = hasHand || this.localShuffleActive;
+          if (hasHand) {
+            this.fpCardHandsRig.leftGroup.visible = true;
+            this.fpCardHandsRig.rightGroup.visible = !rightArmBusy;
+            this.fpCardHandsRig.leftGroup.position.x = THREE.MathUtils.damp(
+              this.fpCardHandsRig.leftGroup.position.x,
+              this.fpConsumeBusy ? -0.062 : -0.104,
+              12,
+              delta,
+            );
+          }
         }
       }
     }

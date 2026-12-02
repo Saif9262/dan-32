@@ -1,6 +1,5 @@
 import * as THREE from 'three';
 import type { SeatIndex, TeaSnackItemId, TeaSnackTrayState } from '../types/game.ts';
-import { paint2DHandCanvas } from './characters2d.ts';
 
 export interface TeaSnack3DController {
   trayGroup: THREE.Group;
@@ -13,6 +12,7 @@ export interface TeaSnack3DController {
   startFirstPersonConsume: (item: TeaSnackItemId) => void;
   cancelFirstPersonHold: () => void;
   isHoldingItem: () => boolean;
+  getConsumeState: () => { active: boolean; item: TeaSnackItemId | null; progress: number };
   getInteractables: () => THREE.Object3D[];
   respondToServant: (needMore: boolean) => void;
   respondToDoorAsk: (wantSnacks: boolean) => void;
@@ -346,63 +346,10 @@ export function createTeaSnack3DController(scene: THREE.Scene): TeaSnack3DContro
     };
   });
 
-  // First-person animated 2D illustrated right hand (matching card-playing hand art & outfit)
+  // Empty legacy anchor kept for interface compatibility; actual first-person hand & held item
+  // are driven by the unified sculpted 3D FirstPersonUnifiedHandsRig in BaithakScene.
   const firstPersonHandGroup = new THREE.Group();
   firstPersonHandGroup.visible = false;
-
-  let currentSkinTone = '#b8825c';
-  let currentClothingColor = '#244238';
-  let fpHandTex = new THREE.CanvasTexture(
-    paint2DHandCanvas(-1, currentSkinTone, currentClothingColor, 0.88, true),
-  );
-  fpHandTex.colorSpace = THREE.SRGBColorSpace;
-  fpHandTex.minFilter = THREE.LinearFilter;
-
-  const fpHandMat = track(
-    new THREE.MeshBasicMaterial({
-      map: fpHandTex,
-      transparent: true,
-      alphaTest: 0.2,
-      side: THREE.DoubleSide,
-    }),
-  );
-  const fpHandPlane = new THREE.Mesh(track(new THREE.PlaneGeometry(0.24, 0.36)), fpHandMat);
-  fpHandPlane.position.set(0.024, -0.055, 0.055);
-  fpHandPlane.rotation.set(-0.88, -0.14, 0.22);
-  fpHandPlane.renderOrder = 2;
-
-  const fpCup = new THREE.Group();
-  const fpCupBody = new THREE.Mesh(track(new THREE.CylinderGeometry(0.034, 0.025, 0.052, 14)), ceramicMat);
-  const fpCupHandle = new THREE.Mesh(track(new THREE.TorusGeometry(0.013, 0.0036, 6, 10, Math.PI)), ceramicMat);
-  fpCupHandle.rotation.z = -Math.PI * 0.5;
-  fpCupHandle.position.set(0.029, 0.002, 0);
-  const fpCupLiquid = new THREE.Mesh(track(new THREE.CircleGeometry(0.03, 12)), teaMat);
-  fpCupLiquid.rotation.x = -Math.PI / 2;
-  fpCupLiquid.position.y = 0.024;
-  fpCup.add(fpCupBody, fpCupHandle, fpCupLiquid);
-  fpCup.position.set(0.0, 0.03, -0.014);
-
-  const fpGlass = new THREE.Group();
-  const fpGlassBody = new THREE.Mesh(track(new THREE.CylinderGeometry(0.029, 0.023, 0.088, 14)), glassMat);
-  const fpGlassWater = new THREE.Mesh(track(new THREE.CylinderGeometry(0.025, 0.021, 0.064, 12)), waterMat);
-  fpGlassWater.position.y = -0.006;
-  fpGlass.add(fpGlassBody, fpGlassWater);
-  fpGlass.position.set(0.0, 0.036, -0.014);
-  fpGlass.visible = false;
-
-  const fpSnack = new THREE.Mesh(track(new THREE.ConeGeometry(0.024, 0.038, 4)), pastryMat);
-  fpSnack.position.set(0.002, 0.044, -0.022);
-  const fpBiscuit = new THREE.Mesh(track(new THREE.CylinderGeometry(0.022, 0.022, 0.009, 14)), biscuitMat);
-  fpBiscuit.position.set(0.002, 0.044, -0.022);
-  fpBiscuit.rotation.x = 0.7;
-  const fpSweet = new THREE.Mesh(track(new THREE.SphereGeometry(0.018, 12, 12)), sweetMat);
-  fpSweet.position.set(0.002, 0.044, -0.022);
-  const fpPiyaju = new THREE.Mesh(track(new THREE.CylinderGeometry(0.02, 0.022, 0.012, 12)), darkFryMat);
-  fpPiyaju.position.set(0.002, 0.044, -0.022);
-  fpPiyaju.rotation.x = 0.65;
-
-  firstPersonHandGroup.add(fpHandPlane, fpCup, fpGlass, fpSnack, fpBiscuit, fpSweet, fpPiyaju);
-  scene.add(firstPersonHandGroup);
 
   type FlowStage =
     | 'idle'
@@ -450,6 +397,7 @@ export function createTeaSnack3DController(scene: THREE.Scene): TeaSnack3DContro
 
   let fpConsumeActive = false;
   let fpConsumeTime = 0;
+  let fpConsumeItem: TeaSnackItemId | null = null;
 
   const getSnacksRemaining = () =>
     (currentCounts.biscuits ?? 0) +
@@ -549,19 +497,8 @@ export function createTeaSnack3DController(scene: THREE.Scene): TeaSnack3DContro
   return {
     trayGroup,
     firstPersonHandGroup,
-    setFirstPersonAppearance: (skinTone: string, clothingColor: string) => {
-      if (currentSkinTone === skinTone && currentClothingColor === clothingColor) return;
-      currentSkinTone = skinTone;
-      currentClothingColor = clothingColor;
-      const nextTex = new THREE.CanvasTexture(
-        paint2DHandCanvas(-1, currentSkinTone, currentClothingColor, 0.88, true),
-      );
-      nextTex.colorSpace = THREE.SRGBColorSpace;
-      nextTex.minFilter = THREE.LinearFilter;
-      fpHandTex.dispose();
-      fpHandTex = nextTex;
-      fpHandMat.map = fpHandTex;
-      fpHandMat.needsUpdate = true;
+    setFirstPersonAppearance: (_skinTone: string, _clothingColor: string) => {
+      // Handled directly by the unified 3D FirstPersonUnifiedHandsRig
     },
     triggerServantOrder: () => {
       autoClearPending = false;
@@ -634,21 +571,19 @@ export function createTeaSnack3DController(scene: THREE.Scene): TeaSnack3DContro
     startFirstPersonConsume: (item: TeaSnackItemId) => {
       fpConsumeActive = true;
       fpConsumeTime = 0;
-      firstPersonHandGroup.visible = true;
-      firstPersonHandGroup.position.set(0.32, 0.76, 0.5);
-      firstPersonHandGroup.rotation.set(0, -0.22, 0);
-      fpCup.visible = item === 'tea';
-      fpGlass.visible = item === 'water';
-      fpSnack.visible = item === 'singara' || item === 'nimki' || item === 'beguni';
-      fpBiscuit.visible = item === 'biscuits';
-      fpSweet.visible = item === 'sweets';
-      fpPiyaju.visible = item === 'piyaju';
+      fpConsumeItem = item;
     },
     cancelFirstPersonHold: () => {
       fpConsumeActive = false;
-      firstPersonHandGroup.visible = false;
+      fpConsumeTime = 0;
+      fpConsumeItem = null;
     },
     isHoldingItem: () => fpConsumeActive,
+    getConsumeState: () => ({
+      active: fpConsumeActive,
+      item: fpConsumeItem,
+      progress: fpConsumeActive ? THREE.MathUtils.clamp(fpConsumeTime / 2.4, 0, 1) : 0,
+    }),
     getInteractables: () => {
       const interactables: THREE.Object3D[] = [];
       const s0 = seatSpots[0];
@@ -1079,27 +1014,18 @@ export function createTeaSnack3DController(scene: THREE.Scene): TeaSnack3DContro
         servantTrayAnchor.getWorldPosition(trayGroup.position);
       }
 
-      // 3. First-Person 2D Hand Consume Animation
+      // 3. Advance First-Person Consume Timer (animated via unified 3D hands rig)
       if (fpConsumeActive) {
         fpConsumeTime += delta;
-        const p = fpConsumeTime / 2.4;
-        if (p >= 1) {
+        if (fpConsumeTime >= 2.4) {
           fpConsumeActive = false;
-          firstPersonHandGroup.visible = false;
-        } else {
-          const lift = Math.sin(p * Math.PI);
-          firstPersonHandGroup.position.set(
-            THREE.MathUtils.lerp(0.32, 0.04, lift),
-            THREE.MathUtils.lerp(0.76, 1.15, lift),
-            THREE.MathUtils.lerp(0.5, 0.94, lift),
-          );
-          firstPersonHandGroup.rotation.set(-0.24 * lift, -0.22 * (1 - lift * 0.45), 0.1 * lift);
+          fpConsumeTime = 0;
+          fpConsumeItem = null;
         }
       }
     },
     dispose: () => {
       scene.remove(trayGroup);
-      scene.remove(firstPersonHandGroup);
       ([0, 1, 2, 3] as SeatIndex[]).forEach((seat) => {
         const sp = seatSpots[seat];
         scene.remove(sp.cupGroup);
@@ -1107,7 +1033,6 @@ export function createTeaSnack3DController(scene: THREE.Scene): TeaSnack3DContro
         scene.remove(sp.waterGlassGroup);
       });
       steamParticles.forEach((p) => scene.remove(p.mesh));
-      fpHandTex.dispose();
       disposables.forEach((d) => d.dispose());
     },
   };
