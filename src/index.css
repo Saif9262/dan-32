@@ -1,0 +1,58 @@
+@import "tailwindcss";
+
+@layer base {
+  :root {
+    --font-display: "Fraunces", "Hind Siliguri", Georgia, serif;
+    --font-sans: "Hind Siliguri", system-ui, -apple-system, sans-serif;
+    --font-mono: "JetBrains Mono", ui-monospace, monospace;
+  }
+
+  html,
+  body,
+  #root {
+    width: 100%;
+    height: 100%;
+    height: 100dvh;
+    margin: 0;
+    padding: 0;
+    padding-top: env(safe-area-inset-top);
+    padding-bottom: env(safe-area-inset-bottom);
+    font-family: var(--font-sans);
+    background-color: #0b281b;
+    color: #f7f3ea;
+    -webkit-tap-highlight-color: transparent;
+    overscroll-behavior: none;
+  }
+}
+
+.font-display {
+  font-family: var(--font-display);
+}
+
+.font-mono-tabular {
+  font-family: var(--font-mono);
+  font-variant-numeric: tabular-nums;
+}
+
+.tabular-nums {
+  font-variant-numeric: tabular-nums;
+}
+
+/* Custom subtle scrollbars for drawers & modals */
+.baithak-scroll::-webkit-scrollbar {
+  width: 6px;
+  height: 6px;
+}
+
+.baithak-scroll::-webkit-scrollbar-track {
+  background: rgba(11, 40, 27, 0.4);
+}
+
+.baithak-scroll::-webkit-scrollbar-thumb {
+  background: rgba(212, 168, 67, 0.35);
+  border-radius: 3px;
+}
+
+.baithak-scroll::-webkit-scrollbar-thumb:hover {
+  background: rgba(212, 168, 67, 0.55);
+}
