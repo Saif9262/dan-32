@@ -149,6 +149,10 @@ export default function App() {
   const prevDoorDismissSeqRef = useRef<number>(0);
   const snapshotRef = useRef<GameStateSnapshot | null>(null);
   snapshotRef.current = snapshot;
+  const screenRef = useRef<ScreenView>(screen);
+  screenRef.current = screen;
+  const profileRef = useRef<PlayerProfile>(profile);
+  profileRef.current = profile;
   const sceneRef = useRef<BaithakScene | null>(null);
   const headLabelElementsRef = useRef<Partial<Record<SeatIndex, HTMLDivElement | null>>>({});
   const speechBubbleElementsRef = useRef<Partial<Record<SeatIndex, HTMLDivElement | null>>>({});
@@ -157,6 +161,16 @@ export default function App() {
   const shuffleActionElementRef = useRef<HTMLDivElement | null>(null);
   const recordedMatchRef = useRef<string | null>(null);
   const prevReactionTsRef = useRef<Record<number, number>>({});
+  const speakAddaLineRef = useRef<
+    (
+      seat: SeatIndex,
+      textBn: string,
+      textEn: string,
+      mood?: AddaMood,
+      durationMs?: number,
+      priority?: boolean,
+    ) => void
+  >(() => {});
 
   // Apply saved audio volumes on mount
   useEffect(() => {
@@ -191,15 +205,17 @@ export default function App() {
       if (msg.type === 'room:error') {
         setLobbyError(msg.message);
       } else if (msg.type === 'room:joined') {
+        recordedMatchRef.current = null;
         setLobbyError(null);
         setLobby(msg.lobby);
         setChatMessages(msg.chatHistory ?? []);
+        const curProfile = profileRef.current;
         multiplayerClient.rememberActiveRoom({
           roomCode: msg.roomCode,
-          playerId: profile.id,
-          name: profile.name,
-          avatarId: profile.avatarId,
-          character: profile.character,
+          playerId: curProfile.id,
+          name: curProfile.name,
+          avatarId: curProfile.avatarId,
+          character: curProfile.character,
         });
       } else if (msg.type === 'lobby:state') {
         setLobby(msg.lobby);
@@ -211,22 +227,76 @@ export default function App() {
           const bubbleText = msg.message.isVoiceTranscript
             ? `🎙️ ${msg.message.text}`
             : msg.message.text;
-          speakAddaLine(msg.message.seat, bubbleText, bubbleText, 'talk', 4500, true);
+          speakAddaLineRef.current(msg.message.seat, bubbleText, bubbleText, 'talk', 4500, true);
         }
       } else if (msg.type === 'game:state') {
-        setSnapshot(msg.snapshot);
+        const prevSnap = snapshotRef.current;
+        const nextSnap = msg.snapshot;
+        setSnapshot(nextSnap);
         setSelectedCard((prev) =>
-          prev !== null && msg.snapshot.myHand.includes(prev) ? prev : null,
+          prev !== null && nextSnap.myHand.includes(prev) ? prev : null,
         );
-        setServantDoorAsking(Boolean(msg.snapshot.teaSnackTray.doorAsking));
-        const dismissSeq = msg.snapshot.teaSnackTray.doorDismissSeq ?? 0;
+
+        // Play audio cues for remote human & AI actions in online matches
+        if (prevSnap) {
+          if (
+            nextSnap.phase === 'playing' &&
+            nextSnap.currentTrick.length > prevSnap.currentTrick.length
+          ) {
+            const latest = nextSnap.currentTrick[nextSnap.currentTrick.length - 1];
+            if (latest && latest.seat !== nextSnap.mySeat) {
+              soundEngine.playCardPlace();
+            }
+          } else if (nextSnap.phase === 'trick_end' && prevSnap.phase !== 'trick_end') {
+            soundEngine.playTrickWin();
+          } else if (
+            nextSnap.phase === 'shuffling' &&
+            prevSnap.phase !== 'shuffling' &&
+            nextSnap.dealerSeat !== nextSnap.mySeat
+          ) {
+            soundEngine.playShuffle();
+          } else if (nextSnap.phase === 'dealing' && prevSnap.phase === 'cutting') {
+            soundEngine.playCardPickup();
+          }
+        }
+
+        // Record completed online match stats once per match
+        if (nextSnap.phase === 'game_over' && nextSnap.winnerSeat !== null) {
+          const matchKey = `online_${nextSnap.roomCode ?? 'room'}_${nextSnap.roundNumber}_${nextSnap.players.map((p) => p.score).join('_')}`;
+          if (recordedMatchRef.current !== matchKey) {
+            recordedMatchRef.current = matchKey;
+            const winner = nextSnap.players.find((p) => p.seat === nextSnap.winnerSeat);
+            const updatedStats = recordCompletedGame({
+              id: 'match_' + Date.now(),
+              dateIso: new Date().toISOString(),
+              mode: 'online',
+              targetScore: nextSnap.config.targetScore,
+              winnerName: winner?.name ?? '',
+              winnerSeat: nextSnap.winnerSeat,
+              humanWon: nextSnap.winnerSeat === nextSnap.mySeat,
+              mySeat: nextSnap.mySeat,
+              players: nextSnap.players.map((p) => ({
+                seat: p.seat,
+                name: p.name,
+                finalScore: p.score,
+                isAI: p.isAI,
+              })),
+              rounds: nextSnap.roundHistory,
+            });
+            setStats(updatedStats);
+            setHistory(getGameHistory());
+          }
+        }
+
+        setServantDoorAsking(Boolean(nextSnap.teaSnackTray.doorAsking));
+        const dismissSeq = nextSnap.teaSnackTray.doorDismissSeq ?? 0;
         if (dismissSeq > prevDoorDismissSeqRef.current) {
           prevDoorDismissSeqRef.current = dismissSeq;
-          const actorName = msg.snapshot.teaSnackTray.doorLastActorName;
+          const actorName = nextSnap.teaSnackTray.doorLastActorName;
           if (actorName) {
             const tr = getT(languageRef.current);
             const notice = formatText(
-              msg.snapshot.teaSnackTray.doorLastAccepted
+              nextSnap.teaSnackTray.doorLastAccepted
                 ? tr.teaSnacks.servantDoorAcceptedNotice
                 : tr.teaSnacks.servantDoorRejectedNotice,
               { name: actorName },
@@ -237,16 +307,16 @@ export default function App() {
             }, 4200);
           }
         }
-        if (screen !== 'playing') {
+        if (screenRef.current !== 'playing') {
           setScreen('playing');
-          soundEngine.startAmbient(msg.snapshot.config.roomEnvironment);
-          const humanSeats = msg.snapshot.players
+          soundEngine.startAmbient(nextSnap.config.roomEnvironment);
+          const humanSeats = nextSnap.players
             .filter((pl) => !pl.isAI)
             .map((pl) => pl.seat);
-          voiceChat.initiatePeers(msg.snapshot.mySeat, humanSeats).catch(() => {});
+          voiceChat.initiatePeers(nextSnap.mySeat, humanSeats).catch(() => {});
           // Automatically enable always-on mic when browser permits; falls back cleanly to listen-only until unmuted
           voiceChat
-            .enableMic(msg.snapshot.mySeat)
+            .enableMic(nextSnap.mySeat)
             .then((ok) => {
               if (ok) {
                 setMicMuted(false);
@@ -282,7 +352,7 @@ export default function App() {
       }
     });
     return unsub;
-  }, [profile, screen]);
+  }, []);
 
   // Ensure remote WebRTC friend audio resumes immediately on any user interaction
   useEffect(() => {
@@ -499,6 +569,7 @@ export default function App() {
     },
     [processSpeechQueue],
   );
+  speakAddaLineRef.current = speakAddaLine;
 
   const startAddaStory = useCallback(
     (startOffset = Math.floor(Math.random() * 3), replacePending = false) => {

@@ -262,6 +262,7 @@ export interface CompletedGameRecord {
   winnerName: string;
   winnerSeat: SeatIndex;
   humanWon: boolean;
+  mySeat?: SeatIndex;
   players: Array<{
     seat: SeatIndex;
     name: string;

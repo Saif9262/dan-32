@@ -117,6 +117,7 @@ export class Dan32Engine {
 
   public pickDealerDrawCard(seat: SeatIndex, slotIndex: number): { ok: boolean; revealedAll: boolean } {
     if (this.phase !== 'dealer_draw') return { ok: false, revealedAll: false };
+    if (this.turnSeat !== seat) return { ok: false, revealedAll: false };
     if (!this.dealerDrawCandidates.includes(seat)) return { ok: false, revealedAll: false };
     const entry = this.dealerDrawCards.find((e) => e.seat === seat);
     if (!entry || entry.card !== null) return { ok: false, revealedAll: false };

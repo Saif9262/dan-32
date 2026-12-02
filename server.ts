@@ -135,6 +135,8 @@ interface OnlineRoom {
   reconnectInterval: NodeJS.Timeout | null;
   aiTimer: NodeJS.Timeout | null;
   doorAskTimer: NodeJS.Timeout | null;
+  teaAiTimers: NodeJS.Timeout[];
+  emptyRoomTimer: NodeJS.Timeout | null;
   chatHistory: ChatMessage[];
 }
 
@@ -178,6 +180,71 @@ function pushAndBroadcastChat(
   }
 }
 
+function clearOnlineTeaAiTimers(room: OnlineRoom): void {
+  for (const tid of room.teaAiTimers) {
+    clearTimeout(tid);
+  }
+  room.teaAiTimers = [];
+}
+
+function scheduleOnlineAiTeaConsumption(room: OnlineRoom): void {
+  clearOnlineTeaAiTimers(room);
+  const engine = room.engine;
+  if (!engine || !engine.teaSnackTray.active) return;
+
+  const aiSeats = engine.players
+    .filter((p) => (p.isAI || p.aiTakeover) && !p.voluntarilyLeft)
+    .map((p) => p.seat)
+    .sort(() => Math.random() - 0.5);
+  if (aiSeats.length === 0) return;
+
+  const snackOrder: Array<Exclude<TeaSnackItemId, 'tea' | 'water'>> = [
+    'singara',
+    'biscuits',
+    'piyaju',
+    'nimki',
+    'beguni',
+    'sweets',
+  ];
+  const hasWaterOnly =
+    engine.teaSnackTray.items.water > 0 &&
+    engine.teaSnackTray.items.tea === 0 &&
+    snackOrder.every((s) => engine.teaSnackTray.items[s] === 0);
+
+  aiSeats.forEach((seat, idx) => {
+    if (hasWaterOnly) {
+      const tWater = setTimeout(() => {
+        if (room.engine !== engine || !engine.teaSnackTray.active) return;
+        if (engine.teaSnackTray.items.water > 0 && engine.consumeTeaSnack(seat, 'water')) {
+          broadcastGameSnapshots(room);
+        }
+      }, 4200 + idx * 3200);
+      room.teaAiTimers.push(tWater);
+      return;
+    }
+
+    const tSnack = setTimeout(() => {
+      if (room.engine !== engine || !engine.teaSnackTray.active) return;
+      const available = snackOrder.filter((item) => engine.teaSnackTray.items[item] > 0);
+      if (available.length > 0) {
+        const picked = available[Math.floor(Math.random() * available.length)];
+        if (engine.consumeTeaSnack(seat, picked)) {
+          broadcastGameSnapshots(room);
+        }
+      }
+    }, 4500 + idx * 3600);
+    room.teaAiTimers.push(tSnack);
+
+    const tTea = setTimeout(() => {
+      if (room.engine !== engine || !engine.teaSnackTray.active) return;
+      if (engine.teaSnackTray.items.tea > 0 && engine.consumeTeaSnack(seat, 'tea')) {
+        broadcastGameSnapshots(room);
+      }
+    }, 7600 + idx * 4100);
+    room.teaAiTimers.push(tTea);
+  });
+}
+
 function scheduleDoorAskTimer(room: OnlineRoom): void {
   if (room.doorAskTimer) {
     clearTimeout(room.doorAskTimer);
@@ -189,8 +256,8 @@ function scheduleDoorAskTimer(room: OnlineRoom): void {
 
   room.doorAskTimer = setTimeout(() => {
     room.doorAskTimer = null;
-    if (!room.engine || room.engine.phase === 'game_over') return;
-    if (room.engine.triggerDoorAsk()) {
+    if (room.engine !== engine || engine.phase === 'game_over') return;
+    if (engine.triggerDoorAsk()) {
       broadcastGameSnapshots(room);
     }
   }, 75_000);
@@ -264,6 +331,10 @@ function scheduleServerPhaseProgress(room: OnlineRoom): void {
 
   const engine = room.engine;
 
+  if (engine.phase === 'game_over' || engine.phase === 'round_end') {
+    return;
+  }
+
   if (engine.phase === 'shuffling') {
     const dealerPlayer = engine.players.find((p) => p.seat === engine.dealerSeat);
     const dealerAuto = Boolean(
@@ -271,17 +342,17 @@ function scheduleServerPhaseProgress(room: OnlineRoom): void {
     );
     const delay = dealerAuto ? 1700 : 25000;
     room.phaseTimer = setTimeout(() => {
-      if (engine.phase === 'shuffling') {
-        engine.advanceToCutting();
-        broadcastGameSnapshots(room);
-        scheduleServerPhaseProgress(room);
-      }
+      if (room.engine !== engine || engine.phase !== 'shuffling') return;
+      engine.advanceToCutting();
+      broadcastGameSnapshots(room);
+      scheduleServerPhaseProgress(room);
     }, delay);
     return;
   }
 
   if (engine.phase === 'dealing') {
     room.phaseTimer = setTimeout(() => {
+      if (room.engine !== engine || engine.phase !== 'dealing') return;
       engine.completeDealing();
       broadcastGameSnapshots(room);
       scheduleServerPhaseProgress(room);
@@ -291,6 +362,7 @@ function scheduleServerPhaseProgress(room: OnlineRoom): void {
 
   if (engine.phase === 'trick_end') {
     room.phaseTimer = setTimeout(() => {
+      if (room.engine !== engine || engine.phase !== 'trick_end') return;
       engine.advanceAfterTrick();
       broadcastGameSnapshots(room);
       scheduleServerPhaseProgress(room);
@@ -300,6 +372,7 @@ function scheduleServerPhaseProgress(room: OnlineRoom): void {
 
   if (engine.phase === 'round_canceled') {
     room.phaseTimer = setTimeout(() => {
+      if (room.engine !== engine || engine.phase !== 'round_canceled') return;
       engine.startNextRound();
       broadcastGameSnapshots(room);
       scheduleServerPhaseProgress(room);
@@ -317,6 +390,7 @@ function scheduleServerPhaseProgress(room: OnlineRoom): void {
     const allPicked = engine.dealerDrawCards.every((e) => e.card !== null);
     if (allPicked) {
       room.phaseTimer = setTimeout(() => {
+        if (room.engine !== engine || engine.phase !== 'dealer_draw') return;
         engine.finalizeDealerDraw();
         broadcastGameSnapshots(room);
         scheduleServerPhaseProgress(room);
@@ -324,12 +398,19 @@ function scheduleServerPhaseProgress(room: OnlineRoom): void {
       return;
     }
     if (needsAutoTurn) {
+      const seat = engine.turnSeat;
       room.aiTimer = setTimeout(() => {
-        const slot = engine.dealerDrawDeckSlots[0];
+        if (room.engine !== engine || engine.phase !== 'dealer_draw' || engine.turnSeat !== seat) {
+          return;
+        }
+        const slots = engine.dealerDrawDeckSlots;
+        const slot = slots[Math.floor(Math.random() * slots.length)];
         if (typeof slot === 'number') {
-          engine.pickDealerDrawCard(engine.turnSeat, slot);
-          broadcastGameSnapshots(room);
-          scheduleServerPhaseProgress(room);
+          const res = engine.pickDealerDrawCard(seat, slot);
+          if (res.ok) {
+            broadcastGameSnapshots(room);
+            scheduleServerPhaseProgress(room);
+          }
         }
       }, 900);
     }
@@ -337,22 +418,30 @@ function scheduleServerPhaseProgress(room: OnlineRoom): void {
   }
 
   if (needsAutoTurn && engine.phase === 'cutting') {
+    const seat = engine.turnSeat;
     room.aiTimer = setTimeout(() => {
-      engine.performCut(engine.turnSeat);
-      broadcastGameSnapshots(room);
-      scheduleServerPhaseProgress(room);
+      if (room.engine !== engine || engine.phase !== 'cutting' || engine.turnSeat !== seat) {
+        return;
+      }
+      if (engine.performCut(seat)) {
+        broadcastGameSnapshots(room);
+        scheduleServerPhaseProgress(room);
+      }
     }, 900);
     return;
   }
 
   if (needsAutoTurn && engine.phase === 'bidding') {
+    const seat = engine.turnSeat;
     room.aiTimer = setTimeout(() => {
-      const seat = engine.turnSeat;
+      if (room.engine !== engine || engine.phase !== 'bidding' || engine.turnSeat !== seat) {
+        return;
+      }
       const aiPlayer = engine.players.find((p) => p.seat === seat);
       const difficulty = aiPlayer?.aiDifficulty ?? room.config.aiDifficulty ?? 'normal';
       const personality = aiPlayer?.aiPersonality ?? 'calm';
       const hand = engine.getPrivateHand(seat);
-      if (engine.getSnapshotForSeat(seat).canCancelNoHighCard) {
+      if (hand.length > 0 && engine.getSnapshotForSeat(seat).canCancelNoHighCard) {
         const cancel = decideAINoHighCardCancel(hand, difficulty, personality);
         const res = engine.decideNoHighCard(seat, cancel);
         if (res.canceled) {
@@ -362,21 +451,28 @@ function scheduleServerPhaseProgress(room: OnlineRoom): void {
         }
       }
       const prevBids = engine.players.map((p) => p.bid);
-      const bid = decideAIBid(hand, prevBids, difficulty, personality);
-      engine.submitBid(seat, bid);
-      broadcastGameSnapshots(room);
-      scheduleServerPhaseProgress(room);
+      const bid = hand.length > 0 ? decideAIBid(hand, prevBids, difficulty, personality) : 2;
+      const bidRes = engine.submitBid(seat, bid);
+      if (bidRes.ok) {
+        broadcastGameSnapshots(room);
+        scheduleServerPhaseProgress(room);
+      }
     }, 950);
     return;
   }
 
   if (needsAutoTurn && engine.phase === 'playing') {
+    const seat = engine.turnSeat;
     room.aiTimer = setTimeout(() => {
-      const seat = engine.turnSeat;
+      if (room.engine !== engine || engine.phase !== 'playing' || engine.turnSeat !== seat) {
+        return;
+      }
       const aiPlayer = engine.players.find((p) => p.seat === seat);
       const difficulty = aiPlayer?.aiDifficulty ?? room.config.aiDifficulty ?? 'normal';
       const personality = aiPlayer?.aiPersonality ?? 'calm';
       const hand = engine.getPrivateHand(seat);
+      if (hand.length === 0) return;
+
       const card = decideAICardPlay({
         mySeat: seat,
         hand,
@@ -387,9 +483,14 @@ function scheduleServerPhaseProgress(room: OnlineRoom): void {
         difficulty,
         personality,
       });
-      engine.playCard(seat, card);
-      broadcastGameSnapshots(room);
-      scheduleServerPhaseProgress(room);
+      let playRes = engine.playCard(seat, card);
+      if (!playRes.ok) {
+        playRes = engine.playCard(seat, hand[0]);
+      }
+      if (playRes.ok) {
+        broadcastGameSnapshots(room);
+        scheduleServerPhaseProgress(room);
+      }
     }, 950);
   }
 }
@@ -419,14 +520,36 @@ function startReconnectTicker(room: OnlineRoom): void {
   }, 1000);
 }
 
+function destroyRoom(room: OnlineRoom): void {
+  if (room.phaseTimer) clearTimeout(room.phaseTimer);
+  if (room.reconnectInterval) clearInterval(room.reconnectInterval);
+  if (room.aiTimer) clearTimeout(room.aiTimer);
+  if (room.doorAskTimer) clearTimeout(room.doorAskTimer);
+  if (room.emptyRoomTimer) clearTimeout(room.emptyRoomTimer);
+  clearOnlineTeaAiTimers(room);
+  rooms.delete(room.roomCode);
+}
+
 function cleanupRoomIfEmpty(room: OnlineRoom): void {
   const anyConnected = Array.from(room.members.values()).some((m) => m.connected);
-  if (!anyConnected && !room.engine) {
-    if (room.phaseTimer) clearTimeout(room.phaseTimer);
-    if (room.reconnectInterval) clearInterval(room.reconnectInterval);
-    if (room.aiTimer) clearTimeout(room.aiTimer);
-    if (room.doorAskTimer) clearTimeout(room.doorAskTimer);
-    rooms.delete(room.roomCode);
+  if (anyConnected) {
+    if (room.emptyRoomTimer) {
+      clearTimeout(room.emptyRoomTimer);
+      room.emptyRoomTimer = null;
+    }
+    return;
+  }
+  if (!room.engine) {
+    destroyRoom(room);
+    return;
+  }
+  if (!room.emptyRoomTimer) {
+    room.emptyRoomTimer = setTimeout(() => {
+      const stillConnected = Array.from(room.members.values()).some((m) => m.connected);
+      if (!stillConnected) {
+        destroyRoom(room);
+      }
+    }, 10 * 60_000);
   }
 }
 
@@ -485,6 +608,8 @@ async function bootstrap() {
           reconnectInterval: null,
           aiTimer: null,
           doorAskTimer: null,
+          teaAiTimers: [],
+          emptyRoomTimer: null,
           chatHistory: [],
         };
         rooms.set(roomCode, room);
@@ -519,6 +644,10 @@ async function bootstrap() {
             m.ws = ws;
             m.connected = true;
             m.disconnectedAt = null;
+            if (room.emptyRoomTimer) {
+              clearTimeout(room.emptyRoomTimer);
+              room.emptyRoomTimer = null;
+            }
             socketToSession.set(ws, { roomCode, playerId, seat: m.seat });
 
             if (room.engine) {
@@ -794,9 +923,7 @@ async function bootstrap() {
         const res = engine.pickDealerDrawCard(session.seat, slotIndex);
         if (res.ok) {
           broadcastGameSnapshots(room);
-          if (res.revealedAll) {
-            scheduleServerPhaseProgress(room);
-          }
+          scheduleServerPhaseProgress(room);
         }
         return;
       }
@@ -826,9 +953,7 @@ async function bootstrap() {
         const res = engine.decideNoHighCard(session.seat, cancelRound);
         if (res.ok) {
           broadcastGameSnapshots(room);
-          if (res.canceled) {
-            scheduleServerPhaseProgress(room);
-          }
+          scheduleServerPhaseProgress(room);
         }
         return;
       }
@@ -838,9 +963,7 @@ async function bootstrap() {
         const res = engine.submitBid(session.seat, bid);
         if (res.ok) {
           broadcastGameSnapshots(room);
-          if (res.roundOutcome === 'canceled_low_bids') {
-            scheduleServerPhaseProgress(room);
-          }
+          scheduleServerPhaseProgress(room);
         }
         return;
       }
@@ -850,9 +973,7 @@ async function bootstrap() {
         const res = engine.playCard(session.seat, card);
         if (res.ok) {
           broadcastGameSnapshots(room);
-          if (res.trickCompleted) {
-            scheduleServerPhaseProgress(room);
-          }
+          scheduleServerPhaseProgress(room);
         }
         return;
       }
@@ -874,6 +995,7 @@ async function bootstrap() {
           room.doorAskTimer = null;
         }
         broadcastGameSnapshots(room);
+        scheduleOnlineAiTeaConsumption(room);
         return;
       }
 
@@ -884,6 +1006,9 @@ async function bootstrap() {
         if (res.ok) {
           broadcastGameSnapshots(room);
           scheduleDoorAskTimer(room);
+          if (res.accepted) {
+            scheduleOnlineAiTeaConsumption(room);
+          }
         }
         return;
       }
@@ -897,6 +1022,7 @@ async function bootstrap() {
       }
 
       if (type === 'game:clear_tea_tray') {
+        clearOnlineTeaAiTimers(room);
         if (engine.clearTeaTray()) {
           broadcastGameSnapshots(room);
           scheduleDoorAskTimer(room);
@@ -981,6 +1107,7 @@ async function bootstrap() {
           room.engine.reconnectSecondsLeft[p.seat] = 60;
         }
         broadcastGameSnapshots(room);
+        cleanupRoomIfEmpty(room);
       } else {
         broadcastLobby(room);
         cleanupRoomIfEmpty(room);

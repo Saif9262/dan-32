@@ -390,14 +390,15 @@ export function recordCompletedGame(record: CompletedGameRecord): PlayerStats {
   if (record.humanWon) stats.wins += 1;
   else stats.losses += 1;
 
-  const humanFinal = record.players.find((p) => p.seat === 0)?.finalScore ?? 0;
+  const mySeat = record.mySeat ?? 0;
+  const humanFinal = record.players.find((p) => p.seat === mySeat)?.finalScore ?? 0;
   if (humanFinal > stats.highestScore) stats.highestScore = humanFinal;
 
   for (const r of record.rounds) {
     if (r.canceled) continue;
     stats.roundsPlayed += 1;
-    const bid = r.bids[0] ?? 0;
-    const tricks = r.tricksWon[0] ?? 0;
+    const bid = r.bids[mySeat] ?? 0;
+    const tricks = r.tricksWon[mySeat] ?? 0;
     stats.tricksWon += tricks;
     if (bid > 0) {
       stats.totalBids += 1;
